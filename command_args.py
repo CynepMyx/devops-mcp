@@ -759,11 +759,7 @@ def host_safe(t):
 
 
 # --- read-only additions (0.6.1, from live work on client servers) -----------------------
-
-def mysql_safe(t):
-    # The client version only; any other form talks to a server.
-    return t[1:] in (["-V"], ["--version"])
-
+# mysql moved to cli_checks in 0.6.4, where -e is judged by the db_query rules.
 
 _IPSET_FLAGS = {"-n", "-name", "-t", "-terse", "-s", "-sorted", "-r", "-resolve", "-q", "-quiet"}
 _IPSET_OUTPUT = {"plain", "save", "xml", "json"}
@@ -901,7 +897,7 @@ CHECKS = {
     "find": find_safe, "dpkg": dpkg_safe, "journalctl": journalctl_safe, "ip": ip_safe,
     "curl": curl_safe, "sed": sed_safe,
     "dig": dig_safe, "nslookup": nslookup_safe, "host": host_safe,
-    "mysql": mysql_safe, "ipset": ipset_safe,
+    "ipset": ipset_safe,
     "iptables": iptables_safe, "ip6tables": iptables_safe,
     "iptables-save": iptables_save_safe, "ip6tables-save": iptables_save_safe,
     "awk": awk_safe,

@@ -4,6 +4,7 @@ import re
 import shlex
 from pathlib import Path, PurePosixPath
 
+import cli_checks
 import command_args
 
 KNOWN_HOSTS_PATH = os.environ.get("SSH_KNOWN_HOSTS", "/app/ssh/known_hosts")
@@ -93,6 +94,9 @@ _SAFE_SINGLE = frozenset({
     # Changing directory decides nothing on its own: 'cd /etc && cat hosts' is
     # still just a read, and 'cd /etc && rm -rf x' is still judged by the rm.
     "cd", "pushd", "popd",
+    # 0.6.4, from the audit log: jq writes nothing and runs nothing; paste only joins
+    # lines; sleep waits (335 confirmations); fail2ban-regex tests a filter on a log.
+    "jq", "paste", "sleep", "fail2ban-regex",
 })
 
 # For these commands flags and scripts decide between a read and a write:
@@ -363,9 +367,13 @@ def _is_subcommand_safe(cmd: str) -> bool:
     # before 0.6.0 happened to see the literal '-i' in some of these). 'docker inspect'
     # or 'cat' read whatever the words become, so they are left alone.
     three_words = " ".join(t.lower() for t in tokens[:3])
-    if ((first == "git" or first in _ARG_CHECKS or three_words in _THREE_WORD_CHECKS)
+    cli = cli_checks.check_for(tokens[0])
+    if ((first == "git" or first in _ARG_CHECKS or cli or three_words in _THREE_WORD_CHECKS)
             and _shell_expands(cmd)):
         return False
+    # DevOps CLIs (0.6.4), matched by their exact name: 'NGINX -t' is some other program.
+    if cli:
+        return cli(tokens) == cli_checks.READ
 
     if first == "git":
         if not command_args.git_safe(tokens):
@@ -895,13 +903,81 @@ def validate_ssh_command(command: str, confirmed: bool) -> None:
     # Read-only allowlist check: every sub-command must be safe or confirmed required
     unsafe = [sc.strip() for sc in sub_commands if sc.strip() and not _is_subcommand_safe(sc)]
 
-    if unsafe:
-        if not confirmed:
-            examples = ", ".join(repr(sc.split()[0]) for sc in unsafe[:3] if sc.split())
+    if unsafe and not confirmed:
+        secret = [sc for sc in unsafe if cli_checks.prints_secrets(_tokens(sc))]
+        if len(secret) == len(unsafe):
             raise ValueError(
-                f"Command requires confirmation ({examples} is not in the read-only allowlist). "
-                "Repeat with confirmed=true after user approval."
+                f"Command prints secrets ({_examples(secret)}): its output goes into the conversation "
+                "and stays in the session transcript. Requires confirmation: repeat with confirmed=true "
+                "only after the user agrees to see them."
             )
+        also = f" {_examples(secret)} also prints secrets." if secret else ""
+        raise ValueError(
+            f"Command requires confirmation ({_examples(unsafe)} is not in the read-only allowlist).{also} "
+            "Repeat with confirmed=true after user approval."
+        )
+
+
+def _examples(sub_commands: list[str]) -> str:
+    """First words for an error message. An assignment shows its name only:
+    'PGPASSWORD=x psql' used to put the password into the error and the audit log."""
+    words = []
+    for sc in sub_commands[:3]:
+        if sc.split():
+            word = sc.split()[0]
+            words.append(repr(word.split("=", 1)[0] + "=..." if "=" in word else word))
+    return ", ".join(words)
+
+
+# ---------------------------------------------------------------------------
+# Secrets in command text, for the audit log (0.6.4). The output of a command never
+# reaches the log; its text does, whole, and 100 logged commands carried a password
+# (mysql -pX, PGPASSWORD=, redis-cli -a, sshpass -p, echo X | sudo -S). Matching
+# errs toward masking: a masked non-secret costs a little readability.
+# ---------------------------------------------------------------------------
+
+MASK = "***"
+_Q = r"""(?:'[^']*'|"(?:[^"\\]|\\.)*"|[^\s;&|]+)"""
+_SECRET_PATTERNS = [
+    # NAME=value before a command or in export: PGPASSWORD, MYSQL_PWD, REDISCLI_AUTH,
+    # RESTIC_PASSWORD, BORG_PASSPHRASE, VAULT_TOKEN, AWS_SECRET_ACCESS_KEY, HCLOUD_TOKEN...
+    re.compile(r"(?<![\w-])((?:[A-Za-z_][A-Za-z0-9_]*(?:PASSWORD|PASSWD|PASSPHRASE|_PASS|_PWD|TOKEN|SECRET|"
+               r"_KEY|_AUTH)|SSHPASS)=)" + _Q, re.I),
+    # --password=x, --token x, wp --dbpass=x, wget --http-password=x
+    re.compile(r"(?<!\S)(--(?:password|pass|passwd|token|auth-token|bearer-token|access-token|kube-token|"
+               r"api-key|apikey|secret|client-secret|dbpass|http-password|ftp-password|proxy-password)"
+               r"(?:=|\s+))" + _Q),
+    # curl -u user:password, wget --user user:password (the user name stays); only for these
+    # two, 'date -u +%H:%M' and 'docker run --user 1000:1000' are not credentials
+    re.compile(r"(?<![\w-])((?:curl|wget)\b[^;&|\n]*?\s(?:-u|-U|--user|--proxy-user)(?:=|\s*)['\"]?"
+               r"[^\s:'\"/]+:)(?!//)[^\s'\"]+"),
+    # Authorization: Bearer x, X-API-Key: x, PRIVATE-TOKEN: x in a header
+    re.compile(r"((?:Authorization|Proxy-Authorization):\s*(?:Bearer|Basic|Token|Digest)?\s*)[^\s'\"]+", re.I),
+    re.compile(r"((?:X-API-Key|Api-Key|X-Auth-Token|X-Vault-Token|PRIVATE-TOKEN|X-Access-Token):\s*)[^\s'\"]+",
+               re.I),
+    # key=value arguments: vault login password=x, whmapi1 passwd password=x
+    re.compile(r"(?<![\w-])((?:password|passwd|pass|token|secret)=)" + _Q, re.I),
+    # mysql -pSECRET (attached; a bare -p prompts)
+    re.compile(r"(?<![\w-])((?:mysql|mariadb|mysqldump|mysqladmin|mysqlcheck|mysqlimport|mysqlshow|"
+               r"mariadb-dump|mariadb-admin)\b[^;&|\n]*?\s-p)(?=\S)" + _Q),
+    re.compile(r"(?<![\w-])(sshpass\s+-p\s*)" + _Q),
+    re.compile(r"(?<![\w-])(redis-cli\b[^;&|\n]*?\s-a\s+)" + _Q),
+    # openssl -passin pass:x
+    re.compile(r"(?<!\S)(-pass(?:in|out)?\s+pass:)" + _Q),
+    # scheme://user:password@host
+    re.compile(r"([a-z][a-z0-9+.-]*://[^/\s:@'\"]+:)[^@\s/'\"]+(?=@)", re.I),
+    re.compile(r"(?<![\w-])(vault\s+(?:login|operator\s+unseal)(?:\s+-\S+)*\s+)(?!-)[^\s=;&|]+(?=$|[\s;&|])"),
+    re.compile(r"(?<![\w-])(rabbitmqctl\b[^;&|\n]*?\b(?:add_user|change_password)\s+\S+\s+)" + _Q),
+    re.compile(r"(?<![\w-])(htpasswd\s+(?:-\S+\s+)*-\w*b\w*\s+(?:-\S+\s+)*\S+\s+\S+\s+)" + _Q),
+    # echo 'pw' | sudo -S cmd, echo 'user:pw' | chpasswd
+    re.compile(r"(?<![\w-])((?:echo|printf)\s+(?:-\S+\s+)?)" + _Q + r"(?=\s*\|\s*(?:sudo\b[^;&|\n]*\s-\w*S|chpasswd))"),
+]
+
+
+def mask_secrets(text: str) -> str:
+    for pattern in _SECRET_PATTERNS:
+        text = pattern.sub(lambda m: m.group(1) + MASK if m.groups() else MASK, text)
+    return text
 
 
 # ---------------------------------------------------------------------------

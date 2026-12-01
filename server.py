@@ -37,6 +37,7 @@ from tools.db_query import db_query
 from tools.file_transfer import file_get, file_put
 from tools.ssh_sessions import ssh_sessions
 from tools import ssh_pool
+from security import mask_secrets
 
 AUDIT_LOG_PATH = os.environ.get("AUDIT_LOG_PATH", "/audit/audit.jsonl")
 MCP_HOST = os.environ.get("MCP_HOST", "127.0.0.1")
@@ -386,6 +387,11 @@ _TOOLS = [
             "For sed, curl, git, ip, journalctl, dpkg, find and similar commands the flags are "
             "parsed: a form that writes or executes (sed -i, curl -X POST, git -c, ip link set, "
             "find -exec) requires confirmed=true; wget always does. "
+            "Read forms of DevOps CLIs pass too (kubectl get, helm list, terraform state list, "
+            "vault status, wp plugin list, mysql -e and psql -c with a read query, nginx -T, "
+            "crontab -l, fail2ban-client status, openssl x509); reads that print secrets "
+            "(vault kv get, kubectl get secret -o yaml, terraform output) require confirmed=true "
+            "and the user's consent to see them. "
             "All other commands require confirmed=true — always ask the user before setting it. "
             "Key must be located under /app/keys/. "
             "By default connects with warn policy (unknown hosts are allowed but reported). "
@@ -593,6 +599,8 @@ def _sanitize_value(name: str, value):
         return "***"
     if lowered in _CONTENT_KEYS and isinstance(value, str):
         return f"<{len(value)} chars, sha256={_digest(value)}>"
+    if isinstance(value, str):
+        value = mask_secrets(value)  # 'mysql -pX', 'PGPASSWORD=x psql' in a command or a query
     if lowered in _LENGTH_EXEMPT:
         return value
     if isinstance(value, str) and len(value) > _MAX_AUDIT_VALUE:
@@ -610,7 +618,7 @@ def _write_audit(tool: str, args: dict, status: str, error: str | None, duration
         "tool": tool,
         "args": _sanitize_args(args),
         "result_status": status,
-        "error": error,
+        "error": mask_secrets(error) if error else error,
         "duration_ms": duration_ms,
     }
     try:
