@@ -128,7 +128,11 @@ def _local_host(host):
 
 
 def _local_url(url):
+    """Characters that URL parsers disagree on ask: Python and Go split 'a\\@b', '[::1],b'
+    and 'a?b' differently, and libpq tries every host of a comma list."""
     from urllib.parse import urlsplit
+    if re.search(r"[\\@,?#\s]", url.split("://", 1)[-1].split("/", 1)[0]):
+        return False
     try:
         host = urlsplit(url if "://" in url else "//" + url).hostname
     except ValueError:
@@ -139,7 +143,8 @@ def _local_url(url):
 def _pg_local(value):
     """A psql database argument: a name, a URI or 'key=value' conninfo."""
     if "://" in value:
-        return "?" not in value and _local_url(value)  # ?host= and ?hostaddr= name another server
+        return "?" not in value and _local_url(value.split("://", 1)[0] + "://" +
+                                               value.split("://", 1)[1].split("@", 1)[-1])
     if "=" in value:
         hosts = re.findall(r"(?:^|\s)(?:host|hostaddr)\s*=\s*'?([^\s']+)", value)
         return all(_local_host(h) for hs in hosts for h in hs.split(","))
@@ -815,8 +820,10 @@ def restic(t):
     # an s3: repository on another host would get requests signed with the session token
     for repo in _vals(opts, "repo", "r"):
         if repo.startswith("s3:"):
-            host = repo[3:].split("://", 1)[-1].split("/", 1)[0].split(":", 1)[0].lower()
-            if not (host.endswith(".amazonaws.com") or host == "amazonaws.com" or _local_host(host)):
+            host = repo[3:].split("://", 1)[-1].split("/", 1)[0].lower()
+            host = host.rsplit(":", 1)[0] if re.fullmatch(r"[a-z0-9.-]+:\d+", host) else host
+            if not re.fullmatch(r"[a-z0-9.-]+", host) or not (
+                    host.endswith(".amazonaws.com") or host == "amazonaws.com" or _local_host(host)):
                 return ASK
     sub, first = words[0], (words[1] if len(words) > 1 else "")
     if sub in ("snapshots", "ls", "find", "diff", "stats", "check", "version"):
@@ -1168,9 +1175,12 @@ def aws(t):
     service, op = words
     rest = t[i:]
     names = {a.split("=", 1)[0] for a in rest if a.startswith("--")}
-    if names & {"--cli-auto-prompt", "--generate-cli-skeleton", "--endpoint-url"}:
+
+    def named(*full):  # an abbreviation counts as the option it abbreviates
+        return any(n in full or (len(n) >= 5 and any(f.startswith(n) for f in full)) for n in names)
+    if named("--cli-auto-prompt", "--generate-cli-skeleton", "--endpoint-url"):
         return ASK
-    if (service, op) in _AWS_SECRET or names & {"--with-decryption", "--debug"}:
+    if (service, op) in _AWS_SECRET or named("--with-decryption", "--debug"):
         return SECRET
     if service == "s3":
         return READ if op == "ls" else ASK
@@ -1239,9 +1249,9 @@ def az(t):
         return READ if t[1:] == ["--version"] else ASK
     if words == ["version"]:
         return READ
-    if _cloud_option_asks(t, parts=("endpoint",)):
-        return ASK  # --blob-endpoint and the like would take the SAS token from the environment
-    if "--debug" in t:
+    if _cloud_option_asks(t, parts=("endp",)):
+        return ASK  # --blob-endpoint (or --blob-endp) would take the SAS token from the environment
+    if any(a.split("=", 1)[0] in ("--debug", "--deb", "--debu") for a in t):
         return SECRET  # request headers with the bearer token
     verb = words[-1]
     readish = verb in ("list", "show") or verb.startswith(("list-", "show-", "get-"))
