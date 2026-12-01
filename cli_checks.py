@@ -151,9 +151,10 @@ def _authority_local(url):
     if "://" not in url:
         return _local_url(url)
     scheme, rest = url.split("://", 1)
-    # the authority also ends at '?' and '#': 'http://evil?@127.0.0.1/' is the host evil
+    # the authority also ends at '?' and '#': 'http://evil?@127.0.0.1/' is the host evil;
+    # redis-cli looks for '@' in the whole URI, so one after the authority is refused too
     authority = re.split(r"[/?#]", rest, maxsplit=1)[0]
-    if re.search(r"[\\\s]", authority):
+    if re.search(r"[\\\s]", authority) or "@" in rest[len(authority):]:
         return False
     return _local_url(scheme + "://" + authority.split("@", 1)[-1])
 

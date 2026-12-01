@@ -923,6 +923,7 @@ ASKS = [
     "restic -r 'rest:http://evil.example?@127.0.0.1/repo' snapshots",
     "restic -r 'rest:http://evil.example#@127.0.0.1/repo' snapshots",
     "redis-cli -u 'redis://evil.example?@127.0.0.1:6379' INFO",
+    "redis-cli -u 'redis://127.0.0.1/x@evil.example:6379' INFO",
     # names: exact only, no paths
     "NGINX -t",
     "/tmp/nginx -t",
