@@ -815,10 +815,11 @@ def lynis(t):
 
 # --- backups ------------------------------------------------------------------------------
 
-# Not listed: -o/--option ('-o sftp.command=...' and 'rclone.program' run a program) and
-# --cache-dir (writes the cache wherever it names)
+# Not listed: -o/--option ('-o sftp.command=...' and 'rclone.program' run a program),
+# --cache-dir (writes the cache wherever it names) and --repository-file (a repository
+# location the check cannot see, where the REST or S3 credentials would go)
 _RESTIC_SPEC = _fixed(
-    {"repo", "r", "repository-file", "password-file", "p", "key-hint", "limit-download",
+    {"repo", "r", "password-file", "p", "key-hint", "limit-download",
      "limit-upload", "tls-client-cert", "cacert", "pack-size", "compression", "retry-lock",
      "host", "H", "tag", "path", "group-by", "g", "latest", "snapshot", "s", "oldest", "O", "newest", "N",
      "mode", "archive", "a"},

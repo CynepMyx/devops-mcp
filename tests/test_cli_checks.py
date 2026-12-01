@@ -924,6 +924,8 @@ ASKS = [
     "restic -r 'rest:http://evil.example#@127.0.0.1/repo' snapshots",
     "redis-cli -u 'redis://evil.example?@127.0.0.1:6379' INFO",
     "redis-cli -u 'redis://127.0.0.1/x@evil.example:6379' INFO",
+    "redis-cli -u 'redis://a@b@evil.example:6379' INFO",
+    "restic --repository-file /etc/restic/repo snapshots",
     # names: exact only, no paths
     "NGINX -t",
     "/tmp/nginx -t",
