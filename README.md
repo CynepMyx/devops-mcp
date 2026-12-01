@@ -41,6 +41,7 @@ Security is built in, not bolted on:
 
 - **SSH commands are read-only by default** — only safe, read-only commands allowed without `confirmed=true` (uptime, df, cat, grep, journalctl, `systemctl status`, `docker ps`, etc.)
 - **Flags are parsed, not searched** — for `sed`, `curl`, `git`, `ip`, `journalctl`, `dpkg`, `find` and others the words are parsed per command: `sed -ni`, `curl -XPOST`, `git -c`, `ip l s eth0 down`, `find -exec` require `confirmed=true`; `wget` always does (see SECURITY.md)
+- **Reads of DevOps CLIs pass** — `kubectl get`, `helm list`, `terraform state list`, `vault status`, `restic snapshots`, `wp plugin list`, `mysql -e`/`psql -c` with a read query, `nginx -T`, `crontab -l`, `fail2ban-client status`, `openssl x509` and about seventy more programs (`cli_checks.py`); their writes, forms that hang (`-f`, `--watch`) and unlisted options ask. Reads that exist to print a secret (`vault kv get`, `kubectl get secret -o yaml`, `terraform output`, `wp config get DB_PASSWORD`) ask too, and say so: their output goes into the conversation
 - **Log path allowlist** — `log_tail` only reads from predefined safe paths
 - **Nginx container allowlist** — `nginx_test` only runs against approved container names
 - **docker_control requires confirmation** — `stop` and `restart` require `confirmed=true`; AI must ask user before proceeding

@@ -131,6 +131,34 @@ def test_password_fields_are_masked_whatever_their_prefix():
     assert sanitized == {"jump_password": "***", "password": "***"}
 
 
+def test_passwords_in_a_command_are_masked():
+    """0.6.4: the command is logged whole, and 100 logged commands carried a password."""
+    value = server._sanitize_args({"command": "PGPASSWORD=hunter2 psql -c 'select 1'"})["command"]
+    assert value == "PGPASSWORD=*** psql -c 'select 1'"
+
+
+def test_password_does_not_reach_the_log_through_the_error(audit_file):
+    call("ssh_exec", {
+        "host": UNROUTABLE, "user": "root", "key": "/app/keys/none.pem",
+        "command": "PGPASSWORD=hunter2 psql -c 'select 1'", "confirmed": False,
+    })
+    raw = audit_file.read_text(encoding="utf-8")
+    assert "hunter2" not in raw
+    assert last_record(audit_file)["result_status"] == "refused"
+
+
+def test_command_output_never_reaches_the_log(audit_file, monkeypatch):
+    """Secret-printing reads ask because their output lands in the conversation; the log
+    itself has never stored output. This keeps it that way."""
+    async def fake_ssh_exec(args):
+        return {"stdout": "DB_PASSWORD=from-the-output", "stderr": "", "exit_code": 0}
+    monkeypatch.setitem(server._DISPATCH, "ssh_exec", fake_ssh_exec)
+    call("ssh_exec", {"host": UNROUTABLE, "user": "root", "key": "/app/keys/none.pem",
+                      "command": "wp config get DB_PASSWORD", "confirmed": True})
+    assert "from-the-output" not in audit_file.read_text(encoding="utf-8")
+    assert last_record(audit_file)["result_status"] == "ok"
+
+
 def test_ssh_command_is_never_truncated():
     """The validator caps commands at 1000 chars; that is short enough to keep whole."""
     command = "sed -i '" + "s/a/b/;" * 40 + "' /etc/nginx/nginx.conf"

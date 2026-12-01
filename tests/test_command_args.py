@@ -423,9 +423,9 @@ NEEDS_CONFIRMATION_061 = [
     "ip6tables -X",
     "iptables-save -M /tmp/x.sh",
     "iptables-save > /tmp/rules",
-    # mysql: the version and nothing else
+    # mysql: the version, or -e with SQL that db_query would run without asking (0.6.4)
     "mysql -V -e 'drop database x'",
-    "mysql -e 'select 1'",
+    "mysql -e 'delete from t'",
     "mysql",
     # awk: one small grammar
     "awk '{system(\"id\")}' /etc/hosts",
