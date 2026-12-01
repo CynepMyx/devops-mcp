@@ -99,14 +99,19 @@ def _vals(opts, *names):
     return [v for n in names for v in opts.get(n, []) if v is not None]
 
 
+# Go's strconv.ParseBool; anything else is an error there and 'not set' here
+_GO_TRUE = {"1", "t", "T", "TRUE", "true", "True"}
+_GO_FALSE = {"0", "f", "F", "FALSE", "false", "False"}
+
+
 def _false(opts, name):
-    return bool(opts.get(name)) and opts[name][-1] in ("false", "0")
+    return bool(opts.get(name)) and opts[name][-1] in _GO_FALSE
 
 
 def _on(opts, name):
-    """A flag that is set: '-check' or '-check=true', not '-check=false' (review of 0.6.4:
-    'terraform fmt -check=false' rewrote files and passed as a read)."""
-    return bool(opts.get(name)) and opts[name][-1] not in ("false", "0")
+    """A flag that is set: '-check' or '-check=true', not '-check=false' or '-check=F' (review
+    of 0.6.4: 'terraform fmt -check=false' rewrote files and passed as a read)."""
+    return bool(opts.get(name)) and (opts[name][-1] is None or opts[name][-1] in _GO_TRUE)
 
 
 # --- where a client sends the credentials it finds on the server --------------------------
@@ -140,13 +145,19 @@ def _local_url(url):
     return _local_host(host)  # no host at all ('postgresql:///db') is the local socket
 
 
+def _authority_local(url):
+    """scheme://[user@]host[:port]/...: the authority ends at the first '/', user info at the
+    first '@' (as libpq reads it); a further '@' reaches _local_url, which refuses it."""
+    if "://" not in url:
+        return _local_url(url)
+    scheme, rest = url.split("://", 1)
+    return _local_url(scheme + "://" + rest.split("/", 1)[0].split("@", 1)[-1])
+
+
 def _pg_local(value):
     """A psql database argument: a name, a URI or 'key=value' conninfo."""
     if "://" in value:
-        # the authority ends at the first '/'; user info is what comes before its last '@'
-        scheme, rest = value.split("://", 1)
-        authority = rest.split("/", 1)[0].rsplit("@", 1)[-1]
-        return "?" not in value and _local_url(scheme + "://" + authority)
+        return "?" not in value and _authority_local(value)
     if "=" in value:
         hosts = re.findall(r"(?:^|\s)(?:host|hostaddr)\s*=\s*'?([^\s']+)", value)
         return all(_local_host(h) for hs in hosts for h in hs.split(","))
@@ -821,6 +832,8 @@ def restic(t):
     words, opts = parsed
     # an s3: repository on another host would get requests signed with the session token
     for repo in _vals(opts, "repo", "r"):
+        if repo.startswith("rest:") and not _authority_local(repo[5:]):
+            return ASK  # RESTIC_REST_USERNAME and _PASSWORD from the environment would go there
         if repo.startswith("s3:"):
             host = repo[3:].split("://", 1)[-1].split("/", 1)[0].lower()
             host = host.rsplit(":", 1)[0] if re.fullmatch(r"[a-z0-9.-]+:\d+", host) else host
@@ -1039,6 +1052,10 @@ def redis_cli(t):
     while i < len(t) and t[i].startswith("-"):
         tok = t[i]
         if tok in _REDIS_VALUES:
+            # another host would get REDISCLI_AUTH from the environment
+            value = t[i + 1] if i + 1 < len(t) else ""
+            if (tok == "-h" and not _local_host(value)) or (tok == "-u" and not _authority_local(value)):
+                return ASK
             i += 2
             continue
         if tok not in _REDIS_FLAGS:
@@ -1210,7 +1227,8 @@ _WRITE_VERBS = {"create", "delete", "update", "deploy", "set", "add", "remove", 
                 "terminate", "approve", "reject", "grant", "lock", "unlock", "invalidate", "generate", "bulk",
                 "batch", "activate", "configure", "edit", "replace", "rename", "retry", "rollback", "trigger",
                 "pull", "push", "seek", "clone", "convert", "restart", "recover", "interactive", "get", "open",
-                "request", "enroll", "renew", "issue", "rerun", "protect", "unprotect", "rescue"}
+                "request", "enroll", "renew", "issue", "rerun", "protect", "unprotect", "rescue", "build",
+                "invoke", "deallocate", "redeploy", "reimage", "capture", "generalize", "swap", "sync", "scale"}
 
 
 def _path_words(t):
@@ -1245,20 +1263,29 @@ def _cloud_option_asks(t, exact=(), parts=()):
     return False
 
 
+_AZ_ENDPOINTS = ("--blob-endpoint", "--queue-endpoint", "--file-endpoint", "--table-endpoint", "--endpoint",
+                 "--account-endpoint", "--connection-string")
+
+
 def az(t):
     words = _path_words(t)
     if not words:
         return READ if t[1:] == ["--version"] else ASK
     if words == ["version"]:
         return READ
-    # az takes abbreviations: '--blob-end' is --blob-endpoint, '--de' may be --debug
-    if _cloud_option_asks(t, parts=("end",)):
+    # az takes abbreviations: '--blob-e' is --blob-endpoint, '--de' may be --debug
+    if _cloud_option_asks(t, parts=("end",)) or any(
+            a.startswith("--") and len(a.split("=", 1)[0]) > 2
+            and any(f.startswith(a.split("=", 1)[0]) for f in _AZ_ENDPOINTS) for a in t):
         return ASK  # --blob-endpoint would take the SAS token from the environment
     if any(len(a.split("=", 1)[0]) > 2 and "--debug".startswith(a.split("=", 1)[0]) for a in t):
         return SECRET  # request headers with the bearer token
     verb = words[-1]
     readish = verb in ("list", "show") or verb.startswith(("list-", "show-", "get-"))
-    if not readish:
+    # 'az acr run list' runs a build from a source called list: the words before the verb
+    # must be groups, none of them a verb
+    if not readish or not all(_GROUP_WORD.fullmatch(g) and g not in _WRITE_VERBS
+                              and g.split("-", 1)[0] not in _WRITE_VERBS for g in words[:-1]):
         return ASK
     if any(s in w for w in words for s in _SECRET_WORDS):
         return SECRET  # storage account keys list, account get-access-token, keyvault secret show
@@ -1649,17 +1676,22 @@ def openssl(t):
     if len(t) < 2:
         return ASK
     sub = t[1]
-    if any(a in ("-out", "-engine", "-provider", "-provider-path") for a in t):
+    # openssl takes '--out' and '-out=FILE' as well as '-out'
+    names = {a.lstrip("-").split("=", 1)[0] for a in t[2:] if a.startswith("-") and len(a) > 1}
+    if names & {"out", "engine", "provider", "provider-path", "keylogfile", "sess_out"}:
         return ASK
     if sub in ("rsa", "pkey", "ec", "dsa"):
+        if not names <= {"in", "inform", "passin", "noout", "pubout", "check", "modulus", "text", "pubin",
+                         "outform", "RSAPublicKey_in"}:
+            return ASK
         # -text prints the private components even with -noout; -pubout prints the public half
-        if "-text" in t:
+        if "text" in names:
             return SECRET
-        return READ if "-pubout" in t or "-noout" in t else SECRET
+        return READ if names & {"pubout", "noout"} else SECRET
     if sub == "pkcs12":
-        return SECRET if "-nodes" in t or "-noenc" in t else ASK
+        return SECRET if names & {"nodes", "noenc"} else ASK
     if sub == "enc":
-        return SECRET if "-d" in t else ASK
+        return SECRET if "d" in names else ASK
     spec = _OSSL.get("dgst" if sub in _OSSL_DIGESTS else sub)
     if spec is None:
         return ASK
