@@ -143,8 +143,10 @@ def _local_url(url):
 def _pg_local(value):
     """A psql database argument: a name, a URI or 'key=value' conninfo."""
     if "://" in value:
-        return "?" not in value and _local_url(value.split("://", 1)[0] + "://" +
-                                               value.split("://", 1)[1].split("@", 1)[-1])
+        # the authority ends at the first '/'; user info is what comes before its last '@'
+        scheme, rest = value.split("://", 1)
+        authority = rest.split("/", 1)[0].rsplit("@", 1)[-1]
+        return "?" not in value and _local_url(scheme + "://" + authority)
     if "=" in value:
         hosts = re.findall(r"(?:^|\s)(?:host|hostaddr)\s*=\s*'?([^\s']+)", value)
         return all(_local_host(h) for hs in hosts for h in hs.split(","))
@@ -1176,8 +1178,8 @@ def aws(t):
     rest = t[i:]
     names = {a.split("=", 1)[0] for a in rest if a.startswith("--")}
 
-    def named(*full):  # an abbreviation counts as the option it abbreviates
-        return any(n in full or (len(n) >= 5 and any(f.startswith(n) for f in full)) for n in names)
+    def named(*full):  # an abbreviation counts as the option it abbreviates, however short
+        return any(len(n) > 2 and any(f.startswith(n) for f in full) for n in names)
     if named("--cli-auto-prompt", "--generate-cli-skeleton", "--endpoint-url"):
         return ASK
     if (service, op) in _AWS_SECRET or named("--with-decryption", "--debug"):
@@ -1249,9 +1251,10 @@ def az(t):
         return READ if t[1:] == ["--version"] else ASK
     if words == ["version"]:
         return READ
-    if _cloud_option_asks(t, parts=("endp",)):
-        return ASK  # --blob-endpoint (or --blob-endp) would take the SAS token from the environment
-    if any(a.split("=", 1)[0] in ("--debug", "--deb", "--debu") for a in t):
+    # az takes abbreviations: '--blob-end' is --blob-endpoint, '--de' may be --debug
+    if _cloud_option_asks(t, parts=("end",)):
+        return ASK  # --blob-endpoint would take the SAS token from the environment
+    if any(len(a.split("=", 1)[0]) > 2 and "--debug".startswith(a.split("=", 1)[0]) for a in t):
         return SECRET  # request headers with the bearer token
     verb = words[-1]
     readish = verb in ("list", "show") or verb.startswith(("list-", "show-", "get-"))
@@ -1276,7 +1279,7 @@ def gcloud(t):
         return SECRET
     if words[:1] in (["run"], ["functions"]) and "describe" in words:
         return SECRET  # the service's environment variables
-    if _cloud_option_asks(t, parts=("endpoint", "flags-file")):
+    if _cloud_option_asks(t, parts=("end", "flags")):
         return ASK
     if words[:2] in (["config", "list"], ["auth", "list"]):
         return READ
