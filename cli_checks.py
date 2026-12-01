@@ -151,7 +151,11 @@ def _authority_local(url):
     if "://" not in url:
         return _local_url(url)
     scheme, rest = url.split("://", 1)
-    return _local_url(scheme + "://" + rest.split("/", 1)[0].split("@", 1)[-1])
+    # the authority also ends at '?' and '#': 'http://evil?@127.0.0.1/' is the host evil
+    authority = re.split(r"[/?#]", rest, maxsplit=1)[0]
+    if re.search(r"[\\\s]", authority):
+        return False
+    return _local_url(scheme + "://" + authority.split("@", 1)[-1])
 
 
 def _pg_local(value):

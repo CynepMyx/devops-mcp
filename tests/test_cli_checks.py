@@ -920,6 +920,9 @@ ASKS = [
     "psql 'postgresql://app@evil.example@localhost/db' -c 'select 1'",
     "az storage blob list --blob-e https://evil.example",
     "az storage blob list --conn x",
+    "restic -r 'rest:http://evil.example?@127.0.0.1/repo' snapshots",
+    "restic -r 'rest:http://evil.example#@127.0.0.1/repo' snapshots",
+    "redis-cli -u 'redis://evil.example?@127.0.0.1:6379' INFO",
     # names: exact only, no paths
     "NGINX -t",
     "/tmp/nginx -t",
